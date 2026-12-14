@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "Bluebear Copilot governance",
-    "version": "1.1.6"
+    "version": "1.2.0"
   },
   "plugins": [
     {
       "name": "bluebear-guard",
-      "description": "Bluebear preToolUse guardrails",
-      "version": "1.1.6",
+      "description": "Bluebear PreToolUse guardrails",
+      "version": "1.2.0",
       "source": "./plugins/bluebear-guard"
     }
   ]
