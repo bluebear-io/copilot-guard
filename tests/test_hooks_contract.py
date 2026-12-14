@@ -1,33 +1,27 @@
 """Hook-registration contract for the Copilot guard plugin.
 
-Copilot only invokes a plugin hook when its top-level key in `hooks.json` EXACTLY
-matches a Copilot hook event name. A mismatch means the hook silently never fires
-(no error) — the failure mode behind DEN-2947: the prompt/stop hooks were keyed
-`userPromptSubmit`/`stop`, but Copilot's events are `userPromptSubmitted`/`agentStop`,
-so Copilot sessions produced zero Prompt events and were filtered out of the console
-(the dashboard hides zero-prompt sessions). preToolUse/postToolUse/sessionStart/
-sessionEnd matched, so those fired — which is exactly why only tool events showed up.
-
-These are Copilot's canonical hook event names, verified against real Copilot CLI
-session transcripts (`~/.copilot/session-state/<id>/events.jsonl`, `hook.start.hookType`).
+Copilot only invokes a plugin hook when its top-level key in `hooks.json` exactly matches a hook
+event name; a mismatch means the hook silently never fires. The guard registers the PascalCase
+names, for which Copilot CLI sends the snake_case payload (hook_event_name, session_id, tool_name,
+tool_input) that Bluebear's ingest reads, as the Bluebear handler does.
 """
 import json
 from pathlib import Path
 
 VALID_COPILOT_HOOK_EVENTS = frozenset(
     {
-        "preToolUse",
-        "postToolUse",
-        "userPromptSubmitted",
-        "sessionStart",
-        "sessionEnd",
-        "agentStop",
+        "PreToolUse",
+        "PostToolUse",
+        "UserPromptSubmit",
+        "SessionStart",
+        "SessionEnd",
+        "Stop",
     }
 )
 
 # The prompt hook names a session and keeps it out of the zero-prompt filter; without
 # it, governed Copilot sessions vanish from the console and are uncounted.
-REQUIRED_HOOK_EVENTS = frozenset({"userPromptSubmitted", "preToolUse", "agentStop"})
+REQUIRED_HOOK_EVENTS = frozenset({"UserPromptSubmit", "PreToolUse", "Stop"})
 
 HOOKS_JSON = Path(__file__).resolve().parents[1] / "plugins" / "bluebear-guard" / "hooks.json"
 

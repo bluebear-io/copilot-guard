@@ -1,9 +1,9 @@
 """copilot_self_update behavior — DEN-2982.
 
-Copilot pins installed plugins, so the guard self-updates on sessionStart, throttled to once
+Copilot pins installed plugins, so the guard self-updates on SessionStart, throttled to once
 per calendar day via ~/.bluebear-agentless/.plugin-update-day. These tests run the ACTUAL shell
 lib with a fake `copilot` on PATH (records each invocation) and assert: it updates once, it
-throttles same-day, it no-ops without `copilot`, and only the sessionStart hook triggers it.
+throttles same-day, it no-ops without `copilot`, and only the SessionStart hook triggers it.
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def test_only_session_start_triggers_update(tmp_path):
     # PreToolUse must NOT trigger a self-update.
     subprocess.run(
         ["/bin/sh", "-c", 'eval "$BB_LIB"; copilot_main PreToolUse'],
-        input='{"sessionId":"s1","toolName":"bash","toolArgs":"{}","cwd":"/tmp"}',
+        input='{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"bash","tool_input":{},"cwd":"/tmp"}',
         text=True, env=env_pre, timeout=30, check=False,
     )
     assert not day_file.exists(), "PreToolUse should not trigger self-update"
@@ -92,7 +92,7 @@ def test_only_session_start_triggers_update(tmp_path):
     # SessionStart MUST trigger it (records the attempt day synchronously).
     subprocess.run(
         ["/bin/sh", "-c", 'eval "$BB_LIB"; copilot_main SessionStart'],
-        input='{"sessionId":"s1","cwd":"/tmp"}',
+        input='{"hook_event_name":"SessionStart","session_id":"s1","cwd":"/tmp"}',
         text=True, env=env_pre, timeout=30, check=False,
     )
     assert day_file.read_text().strip() == date.today().isoformat(), "SessionStart did not self-update"

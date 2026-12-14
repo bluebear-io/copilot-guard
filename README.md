@@ -23,9 +23,12 @@ On each Copilot CLI hook, the plugin:
 1. **Captures the session** — session start, prompts, tool calls, and responses are sent to
    Bluebear's ingest so the session shows up in the console (named, attributed, counted),
    exactly like a handler-captured session — independent of whether anything is blocked.
-2. **Enforces policy on `preToolUse`** — before a tool call runs, the plugin asks Bluebear
-   for a decision; a `deny` blocks the tool call (Copilot's `permissionDecision: deny`) and
-   shows the reason to the developer.
+2. **Enforces policy on `PreToolUse`** — before a tool call runs, the plugin asks Bluebear
+   for a decision; a `deny` blocks the tool call (Copilot's `permissionDecision: deny`, exit
+   status 2) and shows the reason to the developer.
+
+The plugin sends Copilot's own hook payload unchanged, wrapped with the developer's identity
+and git context; Bluebear's ingest builds the event from it.
 
 The developer's org is resolved server-side from their GitHub login via Bluebear's GitHub
 App (Copilot-seat membership) — the plugin itself carries **no org id and no secrets**. The

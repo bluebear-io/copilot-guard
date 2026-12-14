@@ -7,8 +7,7 @@
 #
 # Hard constraint: a fresh machine is assumed to have ONLY the hook shell (sh on macOS/Linux,
 # Git Bash on Windows), git, and curl. We never assume jq, node, python, or uuidgen exist, and
-# we validate every external tool before use. node/jq are used ONLY for the best-effort
-# transcript-derived LLMResponse/LLMThinking events, and only when detected.
+# we validate every external tool before use.
 #
 # Behavior mirrors the prior jq hooks (see DEN-2746). POSIX sh only — no bashisms, no `local`.
 
@@ -62,7 +61,15 @@ bluebear_post() {
 
 # True when the local Bluebear handler daemon is up — then the handler owns capture.
 bluebear_handler_running() {
-  BB_RT="$HOME/.bluebear/runtime.json"
+  if [ -n "$BLUEBEAR_RUNTIME_DIR" ]; then
+    BB_RT="$BLUEBEAR_RUNTIME_DIR/runtime.json"
+  elif [ -n "$ProgramData" ]; then
+    BB_RT="$ProgramData/BlueBear/runtime.json"
+  elif [ "$OS" = "Windows_NT" ]; then
+    BB_RT="C:/ProgramData/BlueBear/runtime.json"
+  else
+    BB_RT="/var/run/bluebear/runtime.json"
+  fi
   [ -r "$BB_RT" ] || return 1
   BB_PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*"\{0,1\}\([0-9][0-9]*\).*/\1/p' "$BB_RT" | head -n1)
   [ -n "$BB_PORT" ] || return 1
@@ -133,11 +140,81 @@ bluebear_session_ctx() {
     "$BB_LOGIN" "$BB_DEV" "$1" "$BB_GB" "$BB_GR" >"$BB_CTX" 2>/dev/null
 }
 
-# Shared enrichment: append caller-provided fields to the RAW hook event, preserving EVERY
-# original field (prompt, tool response, etc.) so downstream monitoring/naming is identical
-# across agents. $1 = fields WITHOUT the wrapping braces. Used by every agent dispatcher
-# (Copilot's copilot_main today; Codex/other global-settings agents reuse this same code).
-bluebear_merge_event() {
-  BB_TRIM=$(printf '%s' "$BB_EVENT" | sed -e 's/[[:space:]]*$//')
-  printf '%s,%s}' "${BB_TRIM%\}}" "$1"
+# The POST body: the agent's raw event, unchanged, beside Bluebear's own fields. $1 = the fields
+# of the bluebear object, without its braces.
+bluebear_wrap_event() {
+  printf '{"bluebear":{%s},"event":%s}' "$1" "$BB_EVENT"
 }
+
+# Extract the server's deny reason from an agentless response (best-effort, no JSON parser),
+# falling back to $1 when absent. Shared by every agent's deny handling. Reads BB_RESP.
+bluebear_deny_reason() {
+  BB_REASON=$(printf '%s' "$BB_RESP" | sed -n 's/.*"reason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+  [ -z "$BB_REASON" ] && BB_REASON="$1"
+  printf '%s' "$BB_REASON"
+}
+
+# --- generic agent dispatcher --------------------------------------------------------------
+# ONE dispatch+capture loop for EVERY agent (claude/copilot/cursor + future agents). Each agent
+# file composed with shared.sh (exactly one per deployed artifact) supplies its mapping as a small
+# set of fixed-name callbacks + config vars, then calls `bluebear_agent_main "$@"`. This is the
+# "same bash for all agents" contract: a new agent is a config, never a new dispatcher.
+#
+# Config vars the agent sets before calling:
+#   BB_AGENT_TYPE  — agent slug baked into the event (informational; the body builder emits it)
+#   BB_SID_FIELD   — raw field name to read the session id from (session_id / sessionId / conversation_id)
+#   BB_BLOCK_HOOK  — canonical hook name that evaluates tool policy: "PreToolUse"
+#   BB_BLOCK_CHECK  — "1" to run the durable block_check-first path (claude/cursor); unset = skip (copilot)
+#   BB_DENY_EXIT   — exit status after printing a deny: 0, or 2 for an agent that also needs it
+# Callbacks the agent defines (fixed names; only one agent per artifact so no collision):
+#   bb_canon "$1"          — echo the hook's PascalCase name, which only this script reads (empty ⇒
+#                            out-of-scope, no-op). Identity for agents that pass it as $1; a field-read+map
+#                            for self-routing agents. The backend reads the hook from the raw event.
+#   bb_pre "$hook"         — pre-handler side effect, runs even when the handler is up (e.g. copilot self-update)
+#   bb_ident               — resolve identity/git/prompt for the capture body (sets BB_DEV/BB_GB/BB_GR/BB_PID/…)
+#   bb_body "$hook"        — echo the POST body, built with bluebear_wrap_event
+#   bb_emit_deny "$1" "$2" — print the agent's NATIVE deny decision ($1 = reason, $2 = user-facing prefix)
+bluebear_agent_main() {
+  # Agents whose host injects no ingest URL (copilot/cursor) default to prod; claude has it injected.
+  [ -z "$BLUEBEAR_INGEST_URL" ] && BLUEBEAR_INGEST_URL="https://ingest.bluebear.io"
+  BB_EVENT=$(cat)
+  [ -z "$BB_EVENT" ] && exit 0
+  case "$BB_EVENT" in '{'*) ;; *) exit 0 ;; esac
+
+  BB_HOOK=$(bb_canon "$1")
+  [ -n "$BB_HOOK" ] || exit 0
+  BB_SID=$(bluebear_field "$BB_SID_FIELD")
+
+  # Preserve the lightweight PreToolUse block check even when the handler is up.
+  # Other hooks use the full synchronous event path when no handler is present.
+  if [ "$BB_BLOCK_CHECK" = "1" ] && [ "$BB_HOOK" = "$BB_BLOCK_HOOK" ]; then
+    BB_RESP=$(bluebear_post "{\"bluebear\":{\"org\":\"$(bluebear_json_escape "$BLUEBEAR_ORG_ID")\",\"session_id\":\"$(bluebear_json_escape "$BB_SID")\",\"block_check\":true}}" 6)
+    case "$BB_RESP" in
+      *'"decision":"deny"'* | *'"decision": "deny"'*)
+        bb_emit_deny "$(bluebear_deny_reason '🐻 Bluebear — session blocked')" ''
+        exit "${BB_DENY_EXIT:-0}"
+        ;;
+    esac
+  fi
+
+  bb_pre "$BB_HOOK"
+
+  bluebear_handler_running && exit 0
+
+  bb_ident
+  BB_BODY=$(bb_body "$BB_HOOK")
+
+  # Every hook is synchronous so an existing durable block can stop any event.
+  # Only the backend's PreToolUse path evaluates new tool policy.
+  BB_RESP=$(bluebear_post "$BB_BODY" 10)
+  case "$BB_RESP" in
+    *'"decision":"deny"'* | *'"decision": "deny"'*)
+      bb_emit_deny "$(bluebear_deny_reason 'Blocked by Bluebear policy')" '🚫🐻 '
+      exit "${BB_DENY_EXIT:-0}"
+      ;;
+  esac
+  exit 0
+}
+
+# Default no-op callback — an agent overrides it only when it needs one.
+bb_pre() { :; }
